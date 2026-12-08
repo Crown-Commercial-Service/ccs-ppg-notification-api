@@ -1,11 +1,12 @@
 ﻿using Ccs.Ppg.Utility.Authorization.Services;
 using Ccs.Ppg.Utility.Cache.Services;
 using Ccs.Ppg.Utility.Cache.Services.IServices;
-using Ccs.Ppg.Utility.Constants.Constants;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Ccs.Ppg.Utility.Authorization
 {
@@ -33,15 +34,20 @@ namespace Ccs.Ppg.Utility.Authorization
 
         public async Task Invoke(HttpContext context, RequestContext requestContext)
         {
-            var success = await ValidateTokenOrApiKey(context, requestContext);
-            var path = context.Request.Path.Value.TrimStart('/').TrimEnd('/');
-            
-            if (path.ToUpper() == healthEndPoint.ToUpper())
+            var path = context.Request.Path.Value?.Trim('/') ?? string.Empty;
+
+            // The request may be valid or not, so check that
+            if (string.Equals(path, healthEndPoint, StringComparison.OrdinalIgnoreCase))
             {
-              context.Response.StatusCode = 200;
-              return;
+                // The request is for a health endpoint, so just let it through
+                context.Response.StatusCode = 200;
+                return;
             }
 
+            // A valid bearer token or API Key is sufficient to validate the request, so check for one of those
+            var success = await ValidateTokenOrApiKey(context, requestContext);
+
+            // Provided the validation succeeded, we're good, so proceed
             if (success)
                 await _next(context);
         }
@@ -49,74 +55,105 @@ namespace Ccs.Ppg.Utility.Authorization
         private async Task<bool> ValidateTokenOrApiKey(HttpContext context, RequestContext requestContext)
         {
             requestContext.IpAddress = context.GetRemoteIPAddress();
-            requestContext.Device = context.Request.Headers["User-Agent"];
-            var apiKey = context.Request.Headers["X-API-Key"];
+            requestContext.Device = context.Request.Headers["User-Agent"].FirstOrDefault();
+            var apiKey = context.Request.Headers["X-API-Key"].FirstOrDefault();
             var bearerToken = context.Request.Headers["Authorization"].FirstOrDefault();
 
-            if (string.IsNullOrWhiteSpace(bearerToken) && (string.IsNullOrEmpty(apiKey) || apiKey != _config["ApiKey"]))
+            if (!string.IsNullOrWhiteSpace(bearerToken))
             {
+                // We've been passed a bearer token, so validate it and return a positive indicator if it passes
+                await ValidateToken(bearerToken, requestContext);
+                return true;
+            }
+
+            // If we've got to this point a valid bearer token was not found, so check the API Key
+            var expectedApiKey = _config["ApiKey"];
+            if (string.IsNullOrEmpty(apiKey) || string.IsNullOrEmpty(expectedApiKey) || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(apiKey), Encoding.UTF8.GetBytes(expectedApiKey)))
+            {
+                // Either no key was passed or it is invalid, so block the request
                 context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
                 return false;
             }
-            else
-            {
-                if (!string.IsNullOrWhiteSpace(bearerToken))
-                {
-                    await ValidateToken(context, bearerToken, requestContext);
-                }
-            }
+
+            // If we've gotten this far, no blocking issues were found, so return a positive indicator
             return true;
         }
 
-        private async Task<bool> ValidateToken(HttpContext context, string? bearerToken, RequestContext requestContext)
+        private async Task<bool> ValidateToken(string bearerToken, RequestContext requestContext)
         {
-            var token = bearerToken.Split(' ').Last();
+            if (!bearerToken.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                // The bearer token passed in appears to be invalid, so block the request
+                throw new UnauthorizedAccessException();
+            }
+
+            var token = bearerToken["Bearer ".Length..].Trim();
             var result = await _tokenService.ValidateTokenAsync(token, _config,
               new List<string>() { "uid", "ciiOrgId", "sub", JwtRegisteredClaimNames.Jti, JwtRegisteredClaimNames.Exp, "roles", "caller", "sid" });
 
-            if (result.IsValid)
+            if (result.IsValid && result.ClaimValues != null)
             {
-                await ValidateSession(context);
+                // Token appears to be valid, so validate the session and populate necessary data
+                await ValidateSession(result);
                 await PopulateRequestContext(requestContext, result);
             }
             else
             {
+                // Token has failed validation, so block the request
                 throw new UnauthorizedAccessException();
             }
+            
+            // If we've gotten this far it's passed our checks, so return a positive indicator
             return true;
         }
 
         private async Task PopulateRequestContext(RequestContext requestContext, JwtTokenValidationInfo result)
         {
-            if (result.ClaimValues["caller"] == "service")
+            var claims = result.ClaimValues!;
+            if (!claims.TryGetValue("sub", out var sub) || string.IsNullOrWhiteSpace(sub) ||
+                !claims.TryGetValue("uid", out var uidRaw) || !int.TryParse(uidRaw, out var uid))
             {
-                requestContext.ServiceClientId = result.ClaimValues["sub"];
-                requestContext.ServiceId = int.Parse(result.ClaimValues["uid"]);
+                // Required data looks to be missing, so block the request
+                throw new UnauthorizedAccessException();
+            }
+
+            claims.TryGetValue("caller", out var caller);
+            if (string.Equals(caller, "service", StringComparison.OrdinalIgnoreCase))
+            {
+                requestContext.ServiceClientId = sub;
+                requestContext.ServiceId = uid;
             }
             else
             {
-                requestContext.UserId = int.Parse(result.ClaimValues["uid"]);
-                requestContext.UserName = result.ClaimValues["sub"];
+                requestContext.UserId = uid;
+                requestContext.UserName = sub;
 
                 var serviceId = await _ccsServiceCacheService.GetDashBoardServiceId();
                 if (serviceId != null)
                     requestContext.ServiceId = (int)serviceId;
             }
 
-            requestContext.CiiOrganisationId = result.ClaimValues["ciiOrgId"];
-            requestContext.Roles = result.ClaimValues["roles"].Split(",").ToList();
+            requestContext.CiiOrganisationId = claims.TryGetValue("ciiOrgId", out var orgId) ? orgId : null;
+            requestContext.Roles = claims.TryGetValue("roles", out var rolesRaw) && !string.IsNullOrWhiteSpace(rolesRaw)
+                ? rolesRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
+                : new List<string>();
         }
 
-        private async Task ValidateSession(HttpContext context)
+        private async Task ValidateSession(JwtTokenValidationInfo result)
         {
-            var sub = context.User.Claims.First(c => c.Type == "sub")?.Value;
-            var jti = context.User.Claims.First(c => c.Type == "jti")?.Value;
-            var sessionId = context.User.Claims.First(c => c.Type == "sid")?.Value;
+            var claims = result.ClaimValues!;
+            if (!claims.TryGetValue("sub", out var sub) || string.IsNullOrWhiteSpace(sub) ||
+                !claims.TryGetValue(JwtRegisteredClaimNames.Jti, out var jti) || string.IsNullOrWhiteSpace(jti) ||
+                !claims.TryGetValue("sid", out var sessionId) || string.IsNullOrWhiteSpace(sessionId))
+            {
+                // Required data looks to be missing, so block the request
+                throw new UnauthorizedAccessException();
+            }
 
             var isInvalidSession = await _redisCacheService.Get<bool>(sessionId);
-            Console.WriteLine($"SessionId : {sessionId} **==** invalid: {isInvalidSession}");
-            if (isInvalidSession) //if session was invalidated due to logout from other clients
+            if (isInvalidSession)
             {
+                // Session was invalidated due to logout from other clients, so block the request
                 throw new UnauthorizedAccessException();
             }
 
