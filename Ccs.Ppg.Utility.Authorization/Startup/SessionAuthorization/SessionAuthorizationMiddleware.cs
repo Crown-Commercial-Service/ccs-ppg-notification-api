@@ -1,7 +1,6 @@
 ﻿using Ccs.Ppg.Utility.Authorization.Services;
 using Ccs.Ppg.Utility.Cache.Services;
 using Ccs.Ppg.Utility.Cache.Services.IServices;
-using Ccs.Ppg.Utility.Constants.Constants;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using System.IdentityModel.Tokens.Jwt;
@@ -61,14 +60,6 @@ namespace Ccs.Ppg.Utility.Authorization
             var apiKeyPresented = !string.IsNullOrWhiteSpace(apiKey);
             var bearerTokenPresented = !string.IsNullOrWhiteSpace(bearerToken);
 
-            // At least one credential has to be presented
-            if (!apiKeyPresented && !bearerTokenPresented)
-            {
-                // Neither an API key nor a bearer token was passed, so block the request
-                context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
-                return false;
-            }
-
             // Every credential that is presented has to be positively verified. The presence of a
             // header is never treated as proof of authentication.
             if (apiKeyPresented && !ApiKeyValidator.IsValidApiKey(apiKey, _config["ApiKey"]))
@@ -78,14 +69,39 @@ namespace Ccs.Ppg.Utility.Authorization
                 return false;
             }
 
+            // At least one credential has to be presented
+            if (!apiKeyPresented && !bearerTokenPresented)
+            {
+                // Neither an API key nor a bearer token was passed, so block the request
+                context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
+                return false;
+            }
+
             if (bearerTokenPresented)
             {
-                // We've been passed a bearer token, so validate it and populate the user/service context if it passes
+                // The token identifies the caller, even when a valid API key is sent alongside it.
+                requestContext.CallerType = CallerType.User;
                 await ValidateToken(bearerToken!, requestContext);
+            }
+            else
+            {
+                requestContext.CallerType = CallerType.Service;
+                requestContext.ServiceScopes = GetConfiguredServiceScopes();
             }
 
             // If we've gotten this far, all presented credentials passed validation, so return a positive indicator
             return true;
+        }
+
+        /// <summary>
+        /// Scopes granted to API key (service-to-service) callers, configured as a comma-separated list.
+        /// When nothing is configured, the API key grants no access to annotated endpoints.
+        /// </summary>
+        private List<string> GetConfiguredServiceScopes()
+        {
+            return (_config["ApiKeyScopes"] ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
         }
 
         private async Task<bool> ValidateToken(string bearerToken, RequestContext requestContext)
@@ -129,11 +145,14 @@ namespace Ccs.Ppg.Utility.Authorization
             claims.TryGetValue("caller", out var caller);
             if (string.Equals(caller, "service", StringComparison.OrdinalIgnoreCase))
             {
+                requestContext.CallerType = CallerType.Service;
                 requestContext.ServiceClientId = sub;
                 requestContext.ServiceId = uid;
+                requestContext.ServiceScopes = GetConfiguredServiceScopes();
             }
             else
             {
+                requestContext.CallerType = CallerType.User;
                 requestContext.UserId = uid;
                 requestContext.UserName = sub;
 

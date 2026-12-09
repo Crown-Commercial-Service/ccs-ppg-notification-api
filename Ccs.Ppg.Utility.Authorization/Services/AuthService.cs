@@ -93,5 +93,24 @@ namespace  Ccs.Ppg.Utility.Authorization.Services
                    && !string.IsNullOrWhiteSpace(intendedOrganisationId)
                    && callerOrganisationId == intendedOrganisationId;
         }
+        
+        /// <summary>
+        /// Authorizes a service to service caller (authenticated with the service api key). Such a caller has no
+        /// user or organisation context, so it is only allowed through when the access the endpoint requires has
+        /// been granted explicitly as a scope of the api key.
+        /// </summary>
+        public bool AuthorizeServiceCaller(string[] requiredScopes)
+        {
+            var grantedScopes = _requestContext.ServiceScopes ?? new List<string>();
+
+            var isAuthorized = grantedScopes.Any(granted => requiredScopes.Any(required => string.Equals(granted, required, StringComparison.OrdinalIgnoreCase)));
+
+            if (!isAuthorized)
+            {
+                throw new ForbiddenException();
+            }
+
+            return isAuthorized;
+        }
     }
 }
