@@ -1,12 +1,11 @@
 ﻿using Ccs.Ppg.Utility.Authorization.Services;
 using Ccs.Ppg.Utility.Cache.Services;
 using Ccs.Ppg.Utility.Cache.Services.IServices;
+using Ccs.Ppg.Utility.Constants.Constants;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace Ccs.Ppg.Utility.Authorization
 {
@@ -58,37 +57,34 @@ namespace Ccs.Ppg.Utility.Authorization
             requestContext.Device = context.Request.Headers["User-Agent"].FirstOrDefault();
             var apiKey = context.Request.Headers["X-API-Key"].FirstOrDefault();
             var bearerToken = context.Request.Headers["Authorization"].FirstOrDefault();
-            var expectedApiKey = _config["ApiKey"];
 
-            // Check whether an API Key was supplied and validate it using constant-time comparison
-            var hasApiKey = !string.IsNullOrWhiteSpace(apiKey);
-            var isValidApiKey = hasApiKey
-                && !string.IsNullOrEmpty(expectedApiKey)
-                && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(apiKey!), Encoding.UTF8.GetBytes(expectedApiKey));
+            var apiKeyPresented = !string.IsNullOrWhiteSpace(apiKey);
+            var bearerTokenPresented = !string.IsNullOrWhiteSpace(bearerToken);
 
-            // An API key is a service-to-service credential. When one is supplied it must be valid,
-            // even alongside a bearer token, otherwise the request is not authenticated at all.
-            if ((hasApiKey && !isValidApiKey) || (!hasApiKey && string.IsNullOrWhiteSpace(bearerToken)))
+            // At least one credential has to be presented
+            if (!apiKeyPresented && !bearerTokenPresented)
             {
-                // Either an invalid API key was supplied, or neither a valid API key nor a bearer token was passed, so block the request
+                // Neither an API key nor a bearer token was passed, so block the request
                 context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
                 return false;
             }
 
-            if (isValidApiKey)
+            // Every credential that is presented has to be positively verified. The presence of a
+            // header is never treated as proof of authentication.
+            if (apiKeyPresented && !ApiKeyValidator.IsValidApiKey(apiKey, _config["ApiKey"]))
             {
-                // Only a validated API key grants the service client scope that authorization
-                // policies honour. The raw header on its own grants nothing.
-                requestContext.Scopes.Add(AuthorizationScope.ServiceClient);
+                // An API key was supplied but failed validation, so block the request
+                context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
+                return false;
             }
 
-            if (!string.IsNullOrWhiteSpace(bearerToken))
+            if (bearerTokenPresented)
             {
                 // We've been passed a bearer token, so validate it and populate the user/service context if it passes
-                await ValidateToken(bearerToken, requestContext);
+                await ValidateToken(bearerToken!, requestContext);
             }
 
-            // If we've gotten this far, no blocking issues were found, so return a positive indicator
+            // If we've gotten this far, all presented credentials passed validation, so return a positive indicator
             return true;
         }
 

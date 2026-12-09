@@ -1,6 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using  Ccs.Ppg.Utility.Authorization.Services;
 
@@ -20,6 +21,8 @@ namespace  Ccs.Ppg.Utility.Authorization
 
     public async Task<AuthorizationPolicy> GetPolicyAsync(string policyName)
     {
+      var xapiKey = _httpContextAccessor.HttpContext.Request.Headers["X-API-Key"].FirstOrDefault();
+
       if (!policyName.StartsWith(ClaimAuthoriseAttribute.POLICY_PREFIX))
       {
         return await FallbackPolicyProvider.GetPolicyAsync(policyName);
@@ -27,12 +30,10 @@ namespace  Ccs.Ppg.Utility.Authorization
 
       var policyBuilder = new AuthorizationPolicyBuilder();
 
-      var requestContext = _httpContextAccessor.HttpContext.RequestServices.GetService<RequestContext>();
+      var config = _httpContextAccessor.HttpContext?.RequestServices.GetService<IConfiguration>();
+      var configuredApiKey = config?["ApiKey"];
 
-      // Only a caller holding the service client scope, which is granted by the authentication
-      // pipeline after the api key has been validated, skips the claim check. The presence of
-      // an X-API-Key header is not sufficient.
-      if (requestContext?.Scopes?.Contains(AuthorizationScope.ServiceClient) == true)
+      if (!string.IsNullOrWhiteSpace(configuredApiKey) && ApiKeyValidator.IsValidApiKey(xapiKey, configuredApiKey))
       {
         policyBuilder.RequireAssertion(context => true);
       }

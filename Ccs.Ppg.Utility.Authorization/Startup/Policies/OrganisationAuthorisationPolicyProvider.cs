@@ -1,6 +1,7 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using  Ccs.Ppg.Utility.Authorization.Services;
 
@@ -20,17 +21,17 @@ namespace  Ccs.Ppg.Utility.Authorization
 
         public async Task<AuthorizationPolicy> GetPolicyAsync(string policyName)
         {
+            var xapiKey = _httpContextAccessor.HttpContext.Request.Headers["X-API-Key"].FirstOrDefault();
+
             if (policyName.StartsWith(OrganisationAuthoriseAttribute.POLICY_PREFIX))
             {
                 var requestType = policyName.Substring(OrganisationAuthoriseAttribute.POLICY_PREFIX.Length);
                 var policyBuilder = new AuthorizationPolicyBuilder();
 
-                var requestContext = _httpContextAccessor.HttpContext.RequestServices.GetService<RequestContext>();
-                
-                // Only a caller holding the service client scope, which is granted by the
-                // authentication pipeline after the api key has been validated, skips the
-                // organisation check. The presence of an X-API-Key header is not sufficient.
-                if (requestContext?.Scopes?.Contains(AuthorizationScope.ServiceClient) == true)
+                var config = _httpContextAccessor.HttpContext?.RequestServices.GetService<IConfiguration>();
+                var configuredApiKey = config?["ApiKey"];
+
+                if (!string.IsNullOrWhiteSpace(configuredApiKey) && ApiKeyValidator.IsValidApiKey(xapiKey, configuredApiKey)) //  Requests with a verified api key are trusted service to service calls
                 {
                     policyBuilder.RequireAssertion(context => true);
                 }
