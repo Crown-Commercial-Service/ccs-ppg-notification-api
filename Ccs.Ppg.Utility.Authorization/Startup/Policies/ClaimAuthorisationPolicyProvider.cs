@@ -20,8 +20,6 @@ namespace  Ccs.Ppg.Utility.Authorization
 
     public async Task<AuthorizationPolicy> GetPolicyAsync(string policyName)
     {
-      var xapiKey = _httpContextAccessor.HttpContext.Request.Headers["X-API-Key"];
-
       if (!policyName.StartsWith(ClaimAuthoriseAttribute.POLICY_PREFIX))
       {
         return await FallbackPolicyProvider.GetPolicyAsync(policyName);
@@ -31,7 +29,10 @@ namespace  Ccs.Ppg.Utility.Authorization
 
       var requestContext = _httpContextAccessor.HttpContext.RequestServices.GetService<RequestContext>();
 
-      if (!string.IsNullOrEmpty(xapiKey)) //  Requests with api key no authorization
+      // Only a caller holding the service client scope, which is granted by the authentication
+      // pipeline after the api key has been validated, skips the claim check. The presence of
+      // an X-API-Key header is not sufficient.
+      if (requestContext?.Scopes?.Contains(AuthorizationScope.ServiceClient) == true)
       {
         policyBuilder.RequireAssertion(context => true);
       }

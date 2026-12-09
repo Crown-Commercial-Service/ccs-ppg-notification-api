@@ -23,5 +23,11 @@
         public string RequestIntendedOrganisationId { get; set; }
 
         public string RequestIntendedUserName { get; set; }
+        
+        /// <summary>
+        /// Scopes granted to the caller. Populated by the authentication pipeline only after the
+        /// caller's credential has been validated, never read from request headers directly.
+        /// </summary>
+        public List<string> Scopes { get; set; } = new List<string>();
     }
 }

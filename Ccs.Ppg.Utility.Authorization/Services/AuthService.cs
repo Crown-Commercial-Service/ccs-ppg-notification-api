@@ -27,26 +27,32 @@ namespace  Ccs.Ppg.Utility.Authorization.Services
 
         public async Task<bool> AuthorizeForOrganisationAsync(RequestType requestType)
         {
-            var isCcsAdminRequest = _requestContext.Roles.Contains("ORG_USER_SUPPORT") || _requestContext.Roles.Contains("MANAGE_SUBSCRIPTIONS");
+            var roles = _requestContext.Roles ?? new List<string>();
+            var isCcsAdminRequest = roles.Contains("ORG_USER_SUPPORT") || roles.Contains("MANAGE_SUBSCRIPTIONS");
             var isAuthorizedForOrganisation = false;
 
             if (requestType == RequestType.HavingOrgId)
             {
-                isAuthorizedForOrganisation = _requestContext.CiiOrganisationId == _requestContext.RequestIntendedOrganisationId;
+                isAuthorizedForOrganisation = IsSameOrganisation(_requestContext.CiiOrganisationId, _requestContext.RequestIntendedOrganisationId);
             }
             else if (requestType == RequestType.NotHavingOrgId)
             {
-                var intendedOrganisationId = await _redisCacheService.Get<string>($"{CacheKeyConstant.UserOrganisation}-{_requestContext.RequestIntendedUserName}");
+                var cacheKey = $"{CacheKeyConstant.UserOrganisation}-{_requestContext.RequestIntendedUserName}";
+                var intendedOrganisationId = await _redisCacheService.Get<string>(cacheKey);
 
                 if (string.IsNullOrEmpty(intendedOrganisationId))
                 {
-                    intendedOrganisationId = _organizationRepository.GetOrganizationId(intendedOrganisationId);
+                    intendedOrganisationId = _organizationRepository.GetOrganizationId(_requestContext.RequestIntendedUserName);
 
-                    await _redisCacheService.Set($"{CacheKeyConstant.UserOrganisation}-{_requestContext.RequestIntendedUserName}", intendedOrganisationId,
-                      new TimeSpan(0, _redisCacheConfig.ExpirationTimeInMinutes, 0));
+                    // Never cache an unresolved organisation, it would be treated as a cache hit later on
+                    if (!string.IsNullOrEmpty(intendedOrganisationId))
+                    {
+                        await _redisCacheService.Set(cacheKey, intendedOrganisationId,
+                            new TimeSpan(0, _redisCacheConfig.ExpirationTimeInMinutes, 0));
+                    }
                 }
 
-                isAuthorizedForOrganisation = _requestContext.CiiOrganisationId == intendedOrganisationId;
+                isAuthorizedForOrganisation = IsSameOrganisation(_requestContext.CiiOrganisationId, intendedOrganisationId);
             }
 
             if (!isAuthorizedForOrganisation && !isCcsAdminRequest)
@@ -59,12 +65,14 @@ namespace  Ccs.Ppg.Utility.Authorization.Services
 
         public bool AuthorizeUser(string[] claimList)
         {
-            var isAuthorized = _requestContext.Roles.Any(r => claimList.Any(c => r == c));
+            var roles = _requestContext.Roles ?? new List<string>();
+            var isAuthorized = roles.Any(r => claimList.Any(c => r == c));
 
             // Org users (having only the ORG_DEFAULT_USER role) should not access other user details
-            if (_requestContext.RequestType == RequestType.NotHavingOrgId && _requestContext.Roles.Count == 1 && _requestContext.Roles.Contains("ORG_DEFAULT_USER"))
+            if (_requestContext.RequestType == RequestType.NotHavingOrgId && roles.Count == 1 && roles.Contains("ORG_DEFAULT_USER"))
             {
-                isAuthorized = _requestContext.UserName == _requestContext.RequestIntendedUserName;
+                isAuthorized = !string.IsNullOrWhiteSpace(_requestContext.UserName)
+                               && _requestContext.UserName == _requestContext.RequestIntendedUserName;
             }
 
             if (!isAuthorized)
@@ -73,6 +81,17 @@ namespace  Ccs.Ppg.Utility.Authorization.Services
             }
 
             return isAuthorized;
+        }
+        
+        /// <summary>
+        /// Both organisations must be known before they can be considered a match. Treating a missing
+        /// organisation id as a match would authorise the caller for every tenant.
+        /// </summary>
+        private static bool IsSameOrganisation(string callerOrganisationId, string intendedOrganisationId)
+        {
+            return !string.IsNullOrWhiteSpace(callerOrganisationId)
+                   && !string.IsNullOrWhiteSpace(intendedOrganisationId)
+                   && callerOrganisationId == intendedOrganisationId;
         }
     }
 }

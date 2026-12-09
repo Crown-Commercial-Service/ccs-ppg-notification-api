@@ -44,7 +44,7 @@ namespace Ccs.Ppg.Utility.Authorization
                 return;
             }
 
-            // A valid bearer token or API Key is sufficient to validate the request, so check for one of those
+            // A valid bearer token or API Key is sufficient to validate the request, so check for those
             var success = await ValidateTokenOrApiKey(context, requestContext);
 
             // Provided the validation succeeded, we're good, so proceed
@@ -58,21 +58,34 @@ namespace Ccs.Ppg.Utility.Authorization
             requestContext.Device = context.Request.Headers["User-Agent"].FirstOrDefault();
             var apiKey = context.Request.Headers["X-API-Key"].FirstOrDefault();
             var bearerToken = context.Request.Headers["Authorization"].FirstOrDefault();
+            var expectedApiKey = _config["ApiKey"];
+
+            // Check whether an API Key was supplied and validate it using constant-time comparison
+            var hasApiKey = !string.IsNullOrWhiteSpace(apiKey);
+            var isValidApiKey = hasApiKey
+                && !string.IsNullOrEmpty(expectedApiKey)
+                && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(apiKey!), Encoding.UTF8.GetBytes(expectedApiKey));
+
+            // An API key is a service-to-service credential. When one is supplied it must be valid,
+            // even alongside a bearer token, otherwise the request is not authenticated at all.
+            if ((hasApiKey && !isValidApiKey) || (!hasApiKey && string.IsNullOrWhiteSpace(bearerToken)))
+            {
+                // Either an invalid API key was supplied, or neither a valid API key nor a bearer token was passed, so block the request
+                context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
+                return false;
+            }
+
+            if (isValidApiKey)
+            {
+                // Only a validated API key grants the service client scope that authorization
+                // policies honour. The raw header on its own grants nothing.
+                requestContext.Scopes.Add(AuthorizationScope.ServiceClient);
+            }
 
             if (!string.IsNullOrWhiteSpace(bearerToken))
             {
-                // We've been passed a bearer token, so validate it and return a positive indicator if it passes
+                // We've been passed a bearer token, so validate it and populate the user/service context if it passes
                 await ValidateToken(bearerToken, requestContext);
-                return true;
-            }
-
-            // If we've got to this point a valid bearer token was not found, so check the API Key
-            var expectedApiKey = _config["ApiKey"];
-            if (string.IsNullOrEmpty(apiKey) || string.IsNullOrEmpty(expectedApiKey) || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(apiKey), Encoding.UTF8.GetBytes(expectedApiKey)))
-            {
-                // Either no key was passed or it is invalid, so block the request
-                context.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
-                return false;
             }
 
             // If we've gotten this far, no blocking issues were found, so return a positive indicator

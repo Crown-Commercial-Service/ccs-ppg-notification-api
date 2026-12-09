@@ -26,6 +26,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Ccs.Ppg.NotificationService\Ccs.Ppg.NotificationService.csproj" />
+    <ProjectReference Include="..\Ccs.Ppg.Utility.Authorization\Ccs.Ppg.Utility.Authorization.csproj" />
   </ItemGroup>
 
 </Project>

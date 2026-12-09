@@ -2,6 +2,6 @@
 {
     public interface IOrganizationRepository
     {
-        string GetOrganizationId(string intendedOrganisationId);
+        string GetOrganizationId(string intendedUserName);
     }
 }
