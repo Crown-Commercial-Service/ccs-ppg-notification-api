@@ -2,9 +2,9 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.DependencyInjection;
-using  Ccs.Ppg.Utility.Authorization.Services;
+using Ccs.Ppg.Utility.Authorization.Services;
 
-namespace  Ccs.Ppg.Utility.Authorization
+namespace Ccs.Ppg.Utility.Authorization
 {
     public class OrganisationAuthorisationPolicyProvider : IAuthorizationPolicyProvider
     {
@@ -20,40 +20,47 @@ namespace  Ccs.Ppg.Utility.Authorization
 
         public async Task<AuthorizationPolicy> GetPolicyAsync(string policyName)
         {
-            var xapiKey = _httpContextAccessor.HttpContext.Request.Headers["X-API-Key"];
-
-            if (policyName.StartsWith(OrganisationAuthoriseAttribute.POLICY_PREFIX))
+            if (!policyName.StartsWith(OrganisationAuthoriseAttribute.POLICY_PREFIX))
             {
-                var requestType = policyName.Substring(OrganisationAuthoriseAttribute.POLICY_PREFIX.Length);
-                var policyBuilder = new AuthorizationPolicyBuilder();
-
-                var requestContext = _httpContextAccessor.HttpContext.RequestServices.GetService<RequestContext>();
-                if (!string.IsNullOrEmpty(xapiKey)) //  Requests with api key no authorization
-                {
-                    policyBuilder.RequireAssertion(context => true);
-                }
-                else
-                {
-                    var authService = _httpContextAccessor.HttpContext.RequestServices.GetService<IAuthService>();
-
-                    policyBuilder.RequireAssertion(async context =>
-                    {
-                        if (requestType == "ORGANISATION" || requestType == "USER_POST")
-                        {
-                            return await authService.AuthorizeForOrganisationAsync(RequestType.HavingOrgId);
-                        }
-                        else if (requestType == "USER")
-                        {
-                            return await authService.AuthorizeForOrganisationAsync(RequestType.NotHavingOrgId);
-                        }
-                        return false;
-                    });
-                }
-
-                return await Task.FromResult(policyBuilder.Build());
+                return await FallbackPolicyProvider.GetPolicyAsync(policyName);
             }
 
-            return await FallbackPolicyProvider.GetPolicyAsync(policyName);
+            var requestType = policyName.Substring(OrganisationAuthoriseAttribute.POLICY_PREFIX.Length);
+            var policyBuilder = new AuthorizationPolicyBuilder();
+
+            // Evaluated inside RequireAssertion so ASP.NET Core policy caching never reuses a
+            // service-caller assertion for a user request (or vice versa).
+            policyBuilder.RequireAssertion(async context =>
+            {
+                var services = _httpContextAccessor.HttpContext?.RequestServices;
+                var requestContext = services?.GetService<RequestContext>();
+                var authService = services?.GetService<IAuthService>();
+
+                if (requestContext == null || authService == null)
+                {
+                    return false;
+                }
+
+                if (requestContext.CallerType == CallerType.Service)
+                {
+                    // Service callers have no organisation context, so cross-organisation access has to be
+                    // granted explicitly as a scope of the validated API key.
+                    return authService.AuthorizeServiceCaller(new[] { requestType });
+                }
+
+                if (requestType == "ORGANISATION" || requestType == "USER_POST")
+                {
+                    return await authService.AuthorizeForOrganisationAsync(RequestType.HavingOrgId);
+                }
+                else if (requestType == "USER")
+                {
+                    return await authService.AuthorizeForOrganisationAsync(RequestType.NotHavingOrgId);
+                }
+
+                return false;
+            });
+
+            return await Task.FromResult(policyBuilder.Build());
         }
 
         public Task<AuthorizationPolicy> GetDefaultPolicyAsync()

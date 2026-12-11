@@ -1,13 +1,5 @@
-﻿using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.Extensions.DependencyInjection;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using Microsoft.IdentityModel.Tokens;
-using System.Threading.Tasks;
+﻿using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
-using Newtonsoft.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using  Ccs.Ppg.Utility.Authorization.Services;
@@ -29,9 +21,12 @@ namespace  Ccs.Ppg.Utility.Authorization
         public static void ConfigureAuthorizationPipeline(this IApplicationBuilder app)
         {
             app.UseAuthentication();
-            app.UseAuthorization();
+            
+            // The credential (token or api key) and the request context must be resolved before the
+            // authorization policies are evaluated, otherwise the policies decide on an empty context.
             app.UseSessionAuthorization();
             app.UseOrganisationRequestContext();
+            app.UseAuthorization();
         }
     }
 }

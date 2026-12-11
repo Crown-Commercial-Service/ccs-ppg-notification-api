@@ -55,12 +55,15 @@ namespace  Ccs.Ppg.Utility.Authorization.Services
             _jwk = await GetJsonWebKey(issuer);
 
             var validationParameters = ValidationParameters(config, issuer);
+            // Only the audience check is relaxed, the signature, issuer and lifetime are still verified.
+            validationParameters.ValidateAudience = false;
+            validationParameters.ValidAudience = null;
 
             var tokenHandler = new JwtSecurityTokenHandler();
 
             try
             {
-                //tokenHandler.ValidateToken(token, validationParameters, out _);
+                tokenHandler.ValidateToken(token, validationParameters, out _);
                 result.IsValid = true;
                 result.ClaimValues = Claims(token, claims, tokenHandler);
             }

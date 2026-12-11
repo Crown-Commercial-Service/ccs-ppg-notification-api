@@ -2,9 +2,9 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.DependencyInjection;
-using  Ccs.Ppg.Utility.Authorization.Services;
+using Ccs.Ppg.Utility.Authorization.Services;
 
-namespace  Ccs.Ppg.Utility.Authorization
+namespace Ccs.Ppg.Utility.Authorization
 {
   public class ClaimAuthorisationPolicyProvider : IAuthorizationPolicyProvider
   {
@@ -20,25 +20,35 @@ namespace  Ccs.Ppg.Utility.Authorization
 
     public async Task<AuthorizationPolicy> GetPolicyAsync(string policyName)
     {
-      var xapiKey = _httpContextAccessor.HttpContext.Request.Headers["X-API-Key"];
-
       if (!policyName.StartsWith(ClaimAuthoriseAttribute.POLICY_PREFIX))
       {
         return await FallbackPolicyProvider.GetPolicyAsync(policyName);
       }
 
       var policyBuilder = new AuthorizationPolicyBuilder();
+      var claimList = GetRequiredClaims(policyName);
 
-      var requestContext = _httpContextAccessor.HttpContext.RequestServices.GetService<RequestContext>();
+      // Evaluated inside RequireAssertion so ASP.NET Core policy caching never reuses a
+      // service-caller assertion for a user request (or vice versa).
+      policyBuilder.RequireAssertion(context =>
+      {
+        var services = _httpContextAccessor.HttpContext?.RequestServices;
+        var requestContext = services?.GetService<RequestContext>();
+        var authService = services?.GetService<IAuthService>();
 
-      if (!string.IsNullOrEmpty(xapiKey)) //  Requests with api key no authorization
-      {
-        policyBuilder.RequireAssertion(context => true);
-      }
-      else
-      {
-        ApplyAuthPolicy(policyBuilder, policyName);
-      }
+        if (requestContext == null || authService == null)
+        {
+          return false;
+        }
+
+        if (requestContext.CallerType == CallerType.Service)
+        {
+          // Service callers are restricted to the scopes granted to the validated API key.
+          return authService.AuthorizeServiceCaller(claimList);
+        }
+
+        return authService.AuthorizeUser(claimList);
+      });
 
       return await Task.FromResult(policyBuilder.Build());
     }
@@ -53,16 +63,10 @@ namespace  Ccs.Ppg.Utility.Authorization
       return ((IAuthorizationPolicyProvider)FallbackPolicyProvider).GetFallbackPolicyAsync();
     }
 
-    private void ApplyAuthPolicy(AuthorizationPolicyBuilder policyBuilder, string policyName)
+    private static string[] GetRequiredClaims(string policyName)
     {
       var claimString = policyName.Substring(ClaimAuthoriseAttribute.POLICY_PREFIX.Length);
-      var claimList = claimString.Split(',');
-      var authService = _httpContextAccessor.HttpContext.RequestServices.GetService<IAuthService>();
-
-      policyBuilder.RequireAssertion(context =>
-      {
-        return authService.AuthorizeUser(claimList);
-      });
+      return claimString.Split(',');
     }
   }
 }

@@ -13,13 +13,15 @@ namespace  Ccs.Ppg.Utility.Cache.Services
     {
         private readonly RedisCacheConfig _redisCacheConfig;
         private RedisConnectionPoolService _redisConnectionService;
-        private string _baseKeyPath = string.Empty;
+        private readonly string _baseKeyPath = string.Empty;
 
         public RedisCacheService(RedisConnectionPoolService redisConnectionService,
             IConfiguration config)
         {
             _redisConnectionService = redisConnectionService;
             _redisCacheConfig = config.GetSection("RedisCache").Get<RedisCacheConfig>();
+            // Keys of this service live in their own namespace within the shared Redis instance.
+            _baseKeyPath = (_redisCacheConfig?.KeyPrefix ?? string.Empty).Trim().Trim('/');
         }
 
         public async Task<TValue> Get<TValue>(string key)
@@ -55,12 +57,12 @@ namespace  Ccs.Ppg.Utility.Cache.Services
 
         public bool KeyExists(string key)
         {
-            return RedisDatabase.KeyExists(key);
+            return RedisDatabase.KeyExists(GetFullKey(key));
         }
 
         public async Task<bool> KeyExistsAsync(string key)
         {
-            return await RedisDatabase.KeyExistsAsync(key);
+            return await RedisDatabase.KeyExistsAsync(GetFullKey(key));
         }
 
         // This should be moved to default interface implementation when C# 8.0 is available.
@@ -87,7 +89,10 @@ namespace  Ccs.Ppg.Utility.Cache.Services
 
         private readonly JsonSerializerSettings _jsonSettings = new JsonSerializerSettings()
         {
-            TypeNameHandling = TypeNameHandling.Auto,
+            // Cached payloads must never decide which type is instantiated on read. Values are
+            // deserialized into the concrete type requested by the caller.
+            TypeNameHandling = TypeNameHandling.None,
+            MetadataPropertyHandling = MetadataPropertyHandling.Ignore,
             ReferenceLoopHandling = ReferenceLoopHandling.Ignore
         };
 
@@ -118,6 +123,12 @@ namespace  Ccs.Ppg.Utility.Cache.Services
         /// </summary>
         private string GetFullKey(string key)
         {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                // An empty key would make unrelated callers share a single cache entry.
+                throw new ArgumentException("A cache key is required", nameof(key));
+            }
+            
             return $"{_baseKeyPath}/{key}";
         }
 
@@ -128,6 +139,5 @@ namespace  Ccs.Ppg.Utility.Cache.Services
                 return _redisConnectionService.GetDatabase();
             }
         }
-
     }
 }
