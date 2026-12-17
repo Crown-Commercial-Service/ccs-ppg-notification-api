@@ -68,8 +68,10 @@ namespace  Ccs.Ppg.Utility.Authorization.Services
             var roles = _requestContext.Roles ?? new List<string>();
             var isAuthorized = roles.Any(r => claimList.Any(c => r == c));
 
-            // Org users (having only the ORG_DEFAULT_USER role) should not access other user details
-            if (_requestContext.RequestType == RequestType.NotHavingOrgId && roles.Count == 1 && roles.Contains("ORG_DEFAULT_USER"))
+            // Org users (having only the ORG_DEFAULT_USER role) should not access other user details.
+            // This is an extra restriction on top of the role claim check, so it may only narrow an
+            // already successful result. It must never turn a failed role check into an authorised one.
+            if (isAuthorized && _requestContext.RequestType == RequestType.NotHavingOrgId && roles.Count == 1 && roles.Contains("ORG_DEFAULT_USER"))
             {
                 isAuthorized = !string.IsNullOrWhiteSpace(_requestContext.UserName)
                                && _requestContext.UserName == _requestContext.RequestIntendedUserName;
